@@ -1,0 +1,1 @@
+[{ "origin": ["http://localhost:5173", "https://YOUR-APP.vercel.app"], "method": ["GET"], "responseHeader": ["Content-Type", "Authorization"], "maxAgeSeconds": 3600 }]

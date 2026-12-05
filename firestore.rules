@@ -1,0 +1,70 @@
+rules_version = '2';
+// NoteVault Firestore security rules.
+// Deploy: Firebase console > Firestore Database > Rules (paste this) > Publish.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    // An upvote change may only add or remove the caller's own uid.
+    function voteOk() {
+      let after = request.resource.data.upvotes.toSet();
+      let before = resource.data.upvotes.toSet();
+      return (after.difference(before) == [me()].toSet() && before.difference(after).size() == 0)
+          || (before.difference(after) == [me()].toSet() && after.difference(before).size() == 0);
+    }
+    function reportOk() {
+      let after = request.resource.data.reports.toSet();
+      let before = resource.data.reports.toSet();
+      return after.difference(before) == [me()].toSet() && before.difference(after).size() == 0;
+    }
+    function validNote(n) {
+      return n.title is string && n.title.size() >= 4 && n.title.size() <= 120
+        && n.subject is string && n.subject.size() >= 2 && n.subject.size() <= 80
+        && n.college is string && n.college.size() <= 120
+        && n.authorName is string && n.authorName.size() <= 60
+        && n.type in ['notes', 'paper', 'lab', 'assignment', 'syllabus']
+        && n.searchText is string && n.searchText.size() <= 12000
+        && n.files is list && n.files.size() >= 1 && n.files.size() <= 30;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && me() == uid
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60
+        && request.resource.data.shelf is list && request.resource.data.shelf.size() <= 300;
+    }
+
+    match /notes/{noteId} {
+      function note() { return get(/databases/$(database)/documents/notes/$(noteId)).data; }
+      function owner() { return note().authorId == me(); }
+
+      allow read: if signedIn() && (resource.data.status == 'ready' || resource.data.authorId == me());
+      allow create: if signedIn() && request.resource.data.authorId == me()
+        && validNote(request.resource.data)
+        && request.resource.data.status == 'uploading'
+        && request.resource.data.upvotes.size() == 0 && request.resource.data.reports.size() == 0
+        && request.resource.data.downloads == 0;
+      allow update: if signedIn() && (
+        (resource.data.authorId == me() && validNote(request.resource.data)
+          && !changed().hasAny(['authorId', 'upvotes', 'reports', 'downloads', 'createdAt']))
+        || (resource.data.authorId != me() && changed().hasOnly(['upvotes']) && voteOk())
+        || (changed().hasOnly(['reports']) && reportOk())
+        || (changed().hasOnly(['downloads']) && request.resource.data.downloads == resource.data.downloads + 1)
+      );
+      allow delete: if signedIn() && resource.data.authorId == me();
+
+      match /chunks/{chunkId} {
+        allow read: if signedIn();
+        allow create: if signedIn() && owner() && note().status == 'uploading'
+          && request.resource.data.data is bytes && request.resource.data.data.size() <= 716800;
+        allow delete: if signedIn() && owner();
+      }
+      match /content/{docId} {
+        allow read: if signedIn();
+        allow create, update, delete: if signedIn() && owner();
+      }
+    }
+  }
+}
